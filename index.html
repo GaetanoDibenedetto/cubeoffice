@@ -1,0 +1,1070 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="A meeting-profiling prototype: a step-by-step replay of a recorded meeting and a full explanation of how it works, including the exact LLM prompt and reply.">
+<title>Meeting Profiler Replay</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
+<style>
+/* Layout: a control deck on top (run, steps, pipeline), then three working columns:
+   transcript | what happened at this step | profiles as they stand. */
+:root {
+  --bg: #f3f5f8; --surface: #ffffff; --sunk: #e9edf2; --ink: #17202b; --muted: #5a6575; --line: #d6dce4;
+  --accent: #2650c4; --accent-soft: #e3e9fb;
+  --ok: #1d7a4c; --ok-soft: #e1f2e8; --pend: #a5620a; --pend-soft: #fbefdc; --bad: #b0281f; --bad-soft: #fae3e1;
+  --conf: #44597a; --conf-soft: #e5eaf2; --sup: #7d8796;
+  --sp-marco: #0d7680; --sp-laura: #a13775; --sp-tom: #8a5d00; --sp-other: #6a7482;
+  --mark: #fff1b8;
+  --f-head: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif;
+  --f-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0e131a; --surface: #151c26; --sunk: #1b2430; --ink: #e5e9ef; --muted: #97a2b2; --line: #283241;
+  --accent: #8aa6ff; --accent-soft: #1d2947;
+  --ok: #55c58f; --ok-soft: #14301f; --pend: #e7a748; --pend-soft: #36280f; --bad: #f2827a; --bad-soft: #3a1714;
+  --conf: #a5b6d0; --conf-soft: #1f2a3b; --sup: #6c7685;
+  --sp-marco: #4cc4cf; --sp-laura: #e683bd; --sp-tom: #e0b04f; --sp-other: #8f99a8;
+  --mark: #4a3f12; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #0e131a; --surface: #151c26; --sunk: #1b2430; --ink: #e5e9ef; --muted: #97a2b2; --line: #283241;
+  --accent: #8aa6ff; --accent-soft: #1d2947;
+  --ok: #55c58f; --ok-soft: #14301f; --pend: #e7a748; --pend-soft: #36280f; --bad: #f2827a; --bad-soft: #3a1714;
+  --conf: #a5b6d0; --conf-soft: #1f2a3b; --sup: #6c7685;
+  --sp-marco: #4cc4cf; --sp-laura: #e683bd; --sp-tom: #e0b04f; --sp-other: #8f99a8;
+  --mark: #4a3f12; color-scheme: dark; }
+
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--ink); font: 14px/1.5 var(--f-body); }
+.wrap { max-width: 1440px; margin: 0 auto; padding-block: 20px 48px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 16px; }
+h1, h2, h3 { font-family: var(--f-head); font-weight: 600; margin: 0; text-wrap: balance; letter-spacing: .01em; }
+h1 { font-size: 1.6rem; }
+h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .09em; color: var(--muted); }
+h3 { font-size: 1.15rem; }
+p { margin: 0; }
+.mono { font-family: var(--f-mono); font-size: .82em; }
+.muted { color: var(--muted); }
+button, input, select { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* header */
+.top { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: end; justify-content: space-between; }
+.top .lede { color: var(--muted); max-width: 62ch; margin-top: 4px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 3px; gap: 3px; }
+.seg button { border: 0; background: transparent; padding: 6px 12px; border-radius: 6px; cursor: pointer; color: var(--muted); }
+.seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--ink); font-weight: 500; }
+
+/* deck */
+.deck { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: grid; gap: 14px; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; }
+.btn { border: 1px solid var(--line); background: var(--surface); border-radius: 7px; padding: 6px 12px; cursor: pointer; }
+.btn:hover { border-color: var(--accent); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--surface); font-weight: 500; min-width: 76px; }
+.scrub { flex: 1 1 240px; min-width: 0; display: grid; gap: 4px; }
+.scrub input { width: 100%; accent-color: var(--accent); }
+.ticks { display: grid; grid-template-columns: repeat(var(--n), 1fr); gap: 2px; }
+.ticks span { height: 6px; border-radius: 2px; background: var(--sunk); cursor: pointer; }
+.ticks span.win { background: var(--accent); opacity: .45; }
+.ticks span.on { background: var(--accent); opacity: 1; }
+.stepname { font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+
+.pipe { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.stage { display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line);
+  color: var(--muted); font-size: .85rem; background: var(--bg); transition: background .2s, color .2s; }
+.stage.on { background: var(--accent-soft); border-color: var(--accent); color: var(--ink); font-weight: 500; }
+.arrow { color: var(--line); font-size: .8rem; }
+.buffer { display: inline-flex; gap: 2px; }
+.buffer i { width: 6px; height: 10px; border-radius: 2px; background: var(--line); display: block; }
+.buffer i.full { background: var(--accent); }
+
+/* columns */
+.cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 1.1fr); gap: 16px; align-items: start; }
+@media (max-width: 1100px) { .cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .col-people { grid-column: 1 / -1; } }
+@media (max-width: 720px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+.col { display: grid; gap: 10px; min-width: 0; }
+
+/* transcript */
+.lines { display: grid; gap: 2px; }
+.line { display: grid; grid-template-columns: 2.6rem minmax(0, 1fr); gap: 2px 8px; padding: 8px 10px; border-radius: 8px;
+  cursor: pointer; border: 1px solid transparent; transition: opacity .2s; }
+.line:hover { background: var(--surface); }
+.line.future { opacity: .38; }
+.line.now { background: var(--surface); border-color: var(--accent); }
+.line.inwin { background: var(--surface); border-color: var(--line); }
+.line .uid { font-family: var(--f-mono); font-size: .75rem; color: var(--muted); padding-top: 2px; }
+.line .who { font-size: .8rem; font-weight: 600; display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+.line .who .t { font-weight: 400; color: var(--muted); font-family: var(--f-mono); font-size: .72rem; }
+.line .txt { grid-column: 2; }
+.line mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1px; }
+.winbar { margin: 6px 0; padding: 4px 10px; font-size: .75rem; color: var(--accent); border-top: 1px dashed var(--accent);
+  font-family: var(--f-mono); }
+.winbar.pending { color: var(--muted); border-color: var(--line); }
+
+/* step detail */
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: grid; gap: 14px; min-width: 0; }
+.panel .sub { color: var(--muted); }
+.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; font-size: .88rem; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; font-family: var(--f-mono); font-size: .82rem; overflow-wrap: anywhere; }
+.callout { border-radius: 8px; padding: 10px 12px; background: var(--sunk); display: grid; gap: 4px; }
+.callout.good { background: var(--ok-soft); }
+.callout.warn { background: var(--pend-soft); }
+.callout.info { background: var(--accent-soft); }
+.callout b { font-weight: 600; }
+.section { display: grid; gap: 8px; }
+.facts { display: grid; gap: 8px; }
+.fact { border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; display: grid; gap: 4px; }
+.fact .row1 { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: baseline; }
+.fact .subj { font-weight: 600; }
+.fact .key { font-family: var(--f-mono); font-size: .8rem; color: var(--muted); }
+.fact .val { font-weight: 500; }
+.fact .quote { color: var(--muted); font-size: .86rem; }
+.fact .note { font-size: .82rem; }
+.fact.pending { border-color: var(--pend); }
+.pill { display: inline-block; font-size: .7rem; font-weight: 600; text-transform: uppercase; letter-spacing: .06em;
+  padding: 1px 7px; border-radius: 999px; white-space: nowrap; }
+.pill.applied { background: var(--ok-soft); color: var(--ok); }
+.pill.confirmed { background: var(--conf-soft); color: var(--conf); }
+.pill.pending { background: var(--pend-soft); color: var(--pend); }
+.pill.rejected { background: var(--bad-soft); color: var(--bad); }
+.pill.superseded { background: var(--sunk); color: var(--sup); }
+.pill.missed { background: var(--bad-soft); color: var(--bad); }
+.pill.kind { background: var(--sunk); color: var(--muted); text-transform: none; letter-spacing: 0; font-weight: 500; font-family: var(--f-mono); }
+.pill.new { background: var(--accent-soft); color: var(--accent); }
+details { border: 1px solid var(--line); border-radius: 8px; }
+details summary { cursor: pointer; padding: 8px 12px; font-size: .88rem; color: var(--muted); }
+details[open] summary { border-bottom: 1px solid var(--line); }
+pre { margin: 0; padding: 12px; overflow-x: auto; font: .76rem/1.5 var(--f-mono); white-space: pre; max-height: 360px; overflow-y: auto; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
+.stat { background: var(--sunk); border-radius: 8px; padding: 8px 10px; }
+.stat b { display: block; font: 600 1.4rem/1.2 var(--f-head); font-variant-numeric: tabular-nums; }
+.stat span { font-size: .78rem; color: var(--muted); }
+
+/* profiles */
+.people { display: grid; gap: 10px; }
+@media (max-width: 1100px) and (min-width: 721px) { .people { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: grid; gap: 8px; min-width: 0; }
+.card.fresh { border-color: var(--accent); }
+.card .head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.card .head h3 { font-size: 1.05rem; }
+.card .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; align-self: center; }
+.card .ids { font-family: var(--f-mono); font-size: .72rem; color: var(--muted); overflow-wrap: anywhere; }
+.props { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 12px; font-size: .86rem; }
+.props .k { font-family: var(--f-mono); font-size: .76rem; color: var(--muted); padding-top: 2px; }
+.props .v { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; min-width: 0; overflow-wrap: anywhere; }
+.props .src { font-size: .72rem; color: var(--muted); font-family: var(--f-mono); }
+.props .chg { background: var(--accent-soft); border-radius: 4px; padding: 0 4px; margin: 0 -4px; }
+.props .was { text-decoration: line-through; color: var(--muted); font-size: .8rem; }
+.pendrow { font-size: .82rem; color: var(--pend); border-top: 1px dashed var(--line); padding-top: 6px; }
+.tomb { font-size: .82rem; color: var(--muted); padding: 6px 12px; border: 1px dashed var(--line); border-radius: 8px; }
+.empty { color: var(--muted); font-size: .86rem; }
+
+.rules { font-size: .86rem; }
+.rules table { border-collapse: collapse; width: 100%; }
+.rules td { padding: 5px 8px; border-top: 1px solid var(--line); vertical-align: top; }
+.rules .tw { overflow-x: auto; }
+.foot { color: var(--muted); font-size: .82rem; max-width: 80ch; }
+
+/* views */
+.tabs { display: inline-flex; gap: 4px; border-bottom: 1px solid var(--line); }
+.tabs button { border: 0; background: none; padding: 8px 4px; margin-right: 14px; cursor: pointer; color: var(--muted);
+  font-weight: 500; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+.bar { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: end; justify-content: space-between; }
+#view-replay { display: grid; gap: 16px; }
+
+/* explainer */
+.doc { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 40px; align-items: start; }
+.toc { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 16px); display: grid; gap: 8px; max-height: calc(100vh - 32px); overflow-y: auto; }
+.toc ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
+.toc button { border: 0; background: none; text-align: left; width: 100%; padding: 4px 8px; border-radius: 6px; cursor: pointer;
+  color: var(--muted); font-size: .86rem; }
+.toc button:hover { background: var(--surface); color: var(--ink); }
+.toc button.on { color: var(--ink); background: var(--accent-soft); }
+@media (max-width: 900px) { .doc { grid-template-columns: minmax(0, 1fr); gap: 20px; } .toc { position: static; max-height: none; }
+  .toc ol { display: flex; flex-wrap: wrap; gap: 4px; } .toc button { width: auto; border: 1px solid var(--line); } }
+.prose { display: grid; gap: 56px; min-width: 0; max-width: 820px; }
+.prose section { display: grid; gap: 14px; scroll-margin-top: 16px; min-width: 0; }
+.prose h3 { font-size: 1.55rem; }
+.prose h4 { font: 600 1rem/1.3 var(--f-body); margin: 10px 0 0; }
+.prose p, .prose li { max-width: 70ch; line-height: 1.62; }
+.prose ul, .prose ol { margin: 0; padding-left: 1.3em; display: grid; gap: 6px; }
+.prose li ul { margin-top: 6px; }
+.prose code { font-family: var(--f-mono); font-size: .84em; background: var(--sunk); padding: 1px 4px; border-radius: 4px; }
+.eyebrow { color: var(--accent); }
+pre.code { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; max-height: 480px; }
+pre.code.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 18px; margin: 0; }
+.fields dt { font-family: var(--f-mono); font-size: .82rem; color: var(--muted); padding-top: 2px; }
+.fields dd { margin: 0; max-width: 64ch; }
+@media (max-width: 520px) { .fields { grid-template-columns: minmax(0, 1fr); gap: 2px; } .fields dd { margin-bottom: 8px; } }
+.tw { overflow-x: auto; }
+.tbl { border-collapse: collapse; width: 100%; font-size: .9rem; }
+.tbl th { text-align: left; font-weight: 600; color: var(--muted); font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; padding: 6px 10px; }
+.tbl td { padding: 7px 10px; border-top: 1px solid var(--line); vertical-align: top; }
+.tbl td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.seeit a, a.goto { color: var(--accent); text-decoration: none; font-weight: 500; }
+.seeit a:hover { text-decoration: underline; }
+.note { color: var(--muted); font-size: .9rem; }
+.flow { display: grid; gap: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px; overflow-x: auto; }
+.lane { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; }
+.lane-name { flex: 0 0 100%; font-size: .74rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.box { border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 8px 12px; display: grid; gap: 2px; min-width: 0; }
+.box b { font-weight: 600; font-size: .92rem; }
+.box span { font-size: .8rem; color: var(--muted); }
+.box.llm { border-color: var(--accent); background: var(--accent-soft); }
+.flow-arrow { align-self: center; color: var(--muted); }
+.deploy { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 10px; align-items: center; }
+.tunnel { display: grid; justify-items: center; text-align: center; font-size: .82rem; padding: 0 6px; border-top: 2px dashed var(--accent); padding-top: 6px; max-width: 160px; }
+@media (max-width: 620px) { .deploy { grid-template-columns: minmax(0, 1fr); } .tunnel { border-top: 0; border-left: 2px dashed var(--accent); padding: 4px 0 4px 10px; justify-self: start; max-width: none; justify-items: start; text-align: left; } }
+
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* base reset (standalone page) */
+:root { padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; }
+img { max-width: 100%; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>Meeting Profiler Replay</h1>
+      <p class="lede">A prototype that listens to a meeting transcript and keeps people's profiles up to date. Replay a recorded
+        meeting step by step, or read how each part works, including the exact prompt sent to the LLM and what it returns.</p>
+    </div>
+  </header>
+  <div class="bar">
+    <div class="tabs" role="tablist" aria-label="View">
+      <button role="tab" id="tab-replay" data-view="replay" aria-selected="true">Replay</button>
+      <button role="tab" id="tab-how" data-view="how-it-works" aria-selected="false">How it works</button>
+    </div>
+    <div class="seg" role="group" aria-label="Extraction source" id="runs"></div>
+  </div>
+
+  <div id="view-replay">
+  <section class="deck" aria-label="Playback">
+    <div class="controls">
+      <button class="btn" id="prev" aria-label="Previous step">← Prev</button>
+      <button class="btn primary" id="play">Play</button>
+      <button class="btn" id="next" aria-label="Next step">Next →</button>
+      <div class="scrub">
+        <input type="range" id="slider" min="0" value="0" aria-label="Step">
+        <div class="ticks" id="ticks"></div>
+      </div>
+      <span class="stepname" id="stepname"></span>
+    </div>
+    <div class="pipe" id="pipe"></div>
+  </section>
+
+  <div class="cols">
+    <section class="col" aria-label="Transcript">
+      <h2>Transcript</h2>
+      <div class="lines" id="lines"></div>
+    </section>
+    <section class="col" aria-label="This step">
+      <h2>This step</h2>
+      <div class="panel" id="detail"><p class="empty">Loading the recorded run…</p></div>
+      <details class="rules">
+        <summary>How facts are merged</summary>
+        <div class="tw"><table>
+          <tr><td>Property empty</td><td>fill it</td></tr>
+          <tr><td>Same value</td><td>confirm it (count +1)</td></tr>
+          <tr><td>List property, new item</td><td>add it to the list</td></tr>
+          <tr><td>Different value, more trusted source</td><td>overwrite</td></tr>
+          <tr><td>Different value, same trust, confidence ≥ 0.7</td><td>overwrite</td></tr>
+          <tr><td>Anything else, or confidence &lt; 0.5</td><td>hold as pending for a person to decide</td></tr>
+          <tr><td colspan="2" class="muted">Trust: manual 4 · preloaded = said about yourself 3 · said by someone else 2 · inferred 1</td></tr>
+        </table></div>
+      </details>
+    </section>
+    <section class="col col-people" aria-label="Profiles">
+      <h2>Profiles</h2>
+      <div class="people" id="people"></div>
+    </section>
+  </div>
+
+  <p class="foot">Recorded on 25 Nov 2026. "Inkling 2 Mini" is the model's real output (served by Ollama, reasoning effort low, temperature 0).
+    "Hand-written reference" is the extraction written by hand as the expected answer; it is a first reference, not an annotated test set.
+    Everything after the model reply is the prototype's own code: speaker matching, checks, merge rules and the audit log.</p>
+  </div>
+
+  <div id="view-how" class="doc" hidden>
+    <nav class="toc" aria-label="Contents">
+      <h2>Contents</h2>
+      <ol id="toc"></ol>
+    </nav>
+    <article class="prose">
+
+      <section id="s-idea">
+        <h2 class="eyebrow">Overview</h2>
+        <h3>What the prototype does</h3>
+        <p>In a meeting, people say things about themselves and each other that belong in a directory: a new role, a team change,
+          a move to another city, who they now report to. Usually nobody writes it down. The Meeting Profiler listens to the meeting
+          transcript, works out who is speaking, asks an LLM to pull out facts about people, and merges those facts into profiles.</p>
+        <p>Profiles can exist before the meeting (loaded from a directory such as Notion) or be created during it, when an unknown
+          person speaks or is mentioned. Nothing is overwritten blindly. Every fact keeps its source, the exact quote it came from and
+          a confidence, and fixed trust rules decide whether it updates a profile, confirms it, or waits for a person to review it.</p>
+        <p>Today it only listens. It is built so it can later take part in the meeting: it streams an event for everything it does,
+          and it can describe the people in the room for a bot's prompt.</p>
+        <div class="split">
+          <div class="callout"><b>What comes in</b><span>Speech-to-text lines with a speaker id and metadata from other systems
+            (account, voice recognition), plus a directory of known people.</span></div>
+          <div class="callout"><b>What goes out</b><span>Updated and new profiles, an audit log of every fact and decision,
+            a review queue for conflicts, and events for a future meeting bot.</span></div>
+        </div>
+      </section>
+
+      <section id="s-inputs">
+        <h2 class="eyebrow">Inputs</h2>
+        <h3>Transcript lines and the directory</h3>
+        <p><b>Transcript lines.</b> One record per utterance, as speech-to-text produces it. Other systems identify speakers, so each
+          line carries a <code>speaker_id</code> and whatever metadata they attach. We don't control those fields, so metadata is
+          free-form. The configuration says which keys count as identifiers
+          (<code>account_id</code>, <code>user_id</code>, <code>email</code>, <code>voice_id</code>, <code>phone</code>) and which as
+          names (<code>name</code>, <code>display_name</code>, <code>speaker_name</code>). Here is line u02, where the only clue is a
+          voice id recognised with 82% confidence and no name:</p>
+        <pre class="code" id="x-utt"></pre>
+        <p><b>The directory.</b> Preloaded profiles plus the list of properties a profile can have. Properties are data, not code:
+          the seed defines 9 of them (role, team, location, email, reports_to, projects, responsibilities, skills, languages), and
+          the model can propose more. Values in the seed are plain and are loaded with the source <code>preloaded</code>. Laura's
+          preloaded profile:</p>
+        <pre class="code" id="x-seed"></pre>
+        <p class="seeit"><a href="#replay" data-goto="start">See the directory before the meeting →</a></p>
+      </section>
+
+      <section id="s-pipeline">
+        <h2 class="eyebrow">Architecture</h2>
+        <h3>The pipeline</h3>
+        <p>Two loops. The first runs on every line, is instant and doesn't use the LLM: it works out who is speaking and buffers the
+          line. The second runs once per window of lines: one LLM call, then plain code checks every fact and merges it.</p>
+        <div class="flow" aria-label="Pipeline diagram">
+          <div class="lane"><span class="lane-name">Every line</span>
+            <div class="box"><b>Transcript line</b><span>text, speaker_id, metadata</span></div><span class="flow-arrow">→</span>
+            <div class="box"><b>Who's speaking</b><span>ids, then name, else provisional</span></div><span class="flow-arrow">→</span>
+            <div class="box"><b>Buffer</b><span>until 8 lines</span></div>
+          </div>
+          <div class="lane"><span class="lane-name">Every 8 lines</span>
+            <div class="box llm"><b>LLM extraction</b><span>prompt in, JSON out</span></div><span class="flow-arrow">→</span>
+            <div class="box"><b>Checks</b><span>window, subject, kind, quote</span></div><span class="flow-arrow">→</span>
+            <div class="box"><b>Identity + merge rules</b><span>trust, confidence</span></div><span class="flow-arrow">→</span>
+            <div class="box"><b>Store + audit log</b><span>profiles, observations</span></div>
+          </div>
+        </div>
+        <p>Only the LLM step is "AI". Everything around it is deterministic code, so the same model reply always produces the same
+          profiles, and each decision can be explained by a rule.</p>
+      </section>
+
+      <section id="s-speaker">
+        <h2 class="eyebrow">Step 1 · every line, no LLM</h2>
+        <h3>Who's speaking</h3>
+        <ol>
+          <li><b>Exact identifier.</b> The line's ids are looked up in the directory in this order: <code>account_id</code>,
+            <code>user_id</code>, <code>email</code>, <code>voice_id</code>, <code>phone</code>, then the raw
+            <code>speaker_id</code>. The first match wins, and the line's other ids are attached to that profile, so the person is
+            recognised by any of them next time.</li>
+          <li><b>Name from the metadata</b>, but only if it matches exactly one person. Matching ignores accents, punctuation and
+            case. "Laura" matches "Laura Bianchi" because one name is contained in the other (score 0.9); otherwise a string-similarity
+            score is used. The threshold is 0.85, and if two people score within 0.05 of each other the name is ambiguous and nobody is
+            chosen.</li>
+          <li><b>Otherwise, a provisional profile</b> with a fixed id, <code>prov_{meeting}_{speaker}</code>, for example
+            <code>prov_m01_spk_b</code>. It holds the line's ids so facts have somewhere to go. Because the id is fixed, replaying the
+            same meeting never creates duplicates.</li>
+        </ol>
+        <p>A speaker id is resolved once per meeting; later lines from the same speaker reuse it.</p>
+        <p class="seeit">See it: <a href="#replay" data-goto="u01">Marco, matched by account id</a> ·
+          <a href="#replay" data-goto="u02">Laura, an unknown voice</a> ·
+          <a href="#replay" data-goto="u03">Tom, not in the directory</a></p>
+      </section>
+
+      <section id="s-window">
+        <h2 class="eyebrow">Step 2</h2>
+        <h3>Buffer and windows</h3>
+        <p>Calling the model on every line would be slow and would lose context, since a fact often spans several lines ("Giulia from
+          legal… she now reports to Paolo"). Lines are buffered and sent in <b>windows of 8</b>. Each request also carries the
+          <b>4 lines before the window</b> as earlier context, so the model can resolve "she" or "that project". It is told those lines
+          were already handled and must not be extracted from again.</p>
+        <p>The last, partial window is sent when the meeting closes (here u09–u15, 7 lines). If the model call fails, nothing is lost:
+          the buffer only advances after a window's results are applied, so the lines go out again with the next window.</p>
+        <p>The window size trades speed for freshness: larger windows mean fewer calls and more context per call, but profiles update
+          later in the meeting.</p>
+        <p class="seeit"><a href="#replay" data-goto="u08">See the buffer fill up at u08 →</a></p>
+      </section>
+
+      <section id="s-prompt">
+        <h2 class="eyebrow">Step 3 · the LLM call</h2>
+        <h3>What the model receives</h3>
+        <p>One HTTP request per window, with two messages:</p>
+        <ul>
+          <li><b>System message:</b> fixed instructions, the same for every window and every meeting.</li>
+          <li><b>User message:</b> built fresh for each window from four tagged sections.
+            <ul>
+              <li><code>&lt;property_schema&gt;</code>: every property, its type, single value or list, and description. It is read
+                from the store on every call, so a property added during the meeting is used straight away.</li>
+              <li><code>&lt;participants&gt;</code>: the current profiles of everyone who has spoken so far, each value with its
+                source. The model needs this to use the right person ids and to notice when something is restated or contradicted.</li>
+              <li><code>&lt;earlier_transcript&gt;</code>: the 4 lines before the window (absent in the first window).</li>
+              <li><code>&lt;transcript_window&gt;</code>: the lines to extract from, written as
+                <code>[line id] person id (name): text</code>.</li>
+            </ul>
+          </li>
+        </ul>
+        <h4>The request</h4>
+        <p>Sent to Ollama's native endpoint, <code>POST /api/chat</code>:</p>
+        <pre class="code" id="x-req"></pre>
+        <dl class="fields">
+          <dt>format</dt><dd>The output JSON schema (Step 4). Ollama uses it to constrain generation: the model can only produce tokens
+            that keep the reply valid against the schema.</dd>
+          <dt>temperature 0</dt><dd>No sampling randomness, so the same prompt gives the same reply. Two runs of window 1 were identical.</dd>
+          <dt>num_predict 4096</dt><dd>Cap on output tokens, reasoning included. The model card warns that Inkling can loop while reasoning.</dd>
+          <dt>think "low"</dt><dd>Reasoning effort. See the measurements in Step 4.</dd>
+          <dt>no num_ctx</dt><dd>The server's own context size (262,144 tokens) is used. Asking for a different size would make Ollama
+            reload the model, which is slow and disturbs other apps on the same server. Our prompts are about 1,200 tokens.</dd>
+        </dl>
+        <h4>System message, in full</h4>
+        <pre class="code wrap" id="x-sys"></pre>
+        <h4>User message for window 1, in full</h4>
+        <p>This is the real prompt from the run. At this point Laura is still <code>prov_m01_spk_b</code>, "name not known yet": the
+          model only learns who she is from what she says, which is why it reports identity hints.</p>
+        <pre class="code" id="x-user"></pre>
+        <p class="seeit"><a href="#replay" data-goto="w1">See window 1 in the replay →</a> · the replay also shows the window 2 prompt,
+          which includes earlier context and Laura's updated profile.</p>
+      </section>
+
+      <section id="s-reply">
+        <h2 class="eyebrow">Step 4 · the LLM reply</h2>
+        <h3>What the model returns</h3>
+        <p>One JSON object with three lists. The schema is strict: every field is required and no other fields are allowed.</p>
+        <div class="tw"><table class="tbl">
+          <thead><tr><th>List</th><th>Field</th><th>Meaning</th></tr></thead>
+          <tbody>
+            <tr><td rowspan="8"><b>facts</b></td><td><code>subject_id</code></td><td>Who the fact is about, as a participant id. Empty for someone not in the room.</td></tr>
+            <tr><td><code>subject_name</code></td><td>That person's name, used when there is no id.</td></tr>
+            <tr><td><code>property_key</code></td><td>An existing property, or one the model proposes.</td></tr>
+            <tr><td><code>value</code></td><td>Short and normalised ("Data Engineer", not a sentence). One fact per list item.</td></tr>
+            <tr><td><code>kind</code></td><td><code>self_stated</code>, <code>stated_by_other</code> or <code>inferred</code>. Checked by code afterwards.</td></tr>
+            <tr><td><code>confidence</code></td><td>0–1: how likely the fact is true and attributed to the right person.</td></tr>
+            <tr><td><code>utterance_id</code></td><td>The line it came from.</td></tr>
+            <tr><td><code>quote</code></td><td>The supporting words, copied exactly. Checked by code afterwards.</td></tr>
+            <tr><td rowspan="2"><b>identity_hints</b></td><td><code>person_id</code>, <code>name</code></td><td>"This speaker is called…", from a self-introduction or someone naming them.</td></tr>
+            <tr><td><code>utterance_id</code>, <code>quote</code>, <code>confidence</code></td><td>Evidence, as for facts.</td></tr>
+            <tr><td><b>proposed_properties</b></td><td><code>key</code>, <code>type</code>, <code>cardinality</code>, <code>description</code></td><td>A new property for a fact that fits none of the existing ones.</td></tr>
+          </tbody>
+        </table></div>
+        <p>How the format is enforced depends on the backend: Ollama's <code>format</code>, <code>response_format: json_schema</code>
+          on OpenAI-compatible servers (vLLM, SGLang, LM Studio, llama.cpp), or structured outputs on the Claude API. The client also
+          removes <code>&lt;think&gt;</code> blocks and text around the JSON. If the reply still doesn't validate, or was cut off at the
+          token cap, it asks once more; after that the window is skipped and logged, and the meeting carries on.</p>
+        <h4>The real reply for window 1</h4>
+        <p>Ollama wraps the reply in an envelope. For window 1:</p>
+        <dl class="fields">
+          <dt>done_reason</dt><dd>stop (finished normally, not cut off)</dd>
+          <dt>prompt_eval_count</dt><dd>1,210 prompt tokens</dd>
+          <dt>eval_count</dt><dd>1,994 output tokens, reasoning included</dd>
+          <dt>message.thinking</dt><dd>1,856 characters of reasoning (not used by the pipeline)</dd>
+          <dt>time</dt><dd>70.3 s, about 28 tokens per second</dd>
+        </dl>
+        <p>The content of <code>message.content</code>, the part the pipeline uses:</p>
+        <pre class="code" id="x-reply"></pre>
+        <p>Note u10: speech-to-text wrote "tom dot becker at example dot com", and the model returned the normalised
+          <code>tom.becker@example.com</code> with the original words as the quote. The same transcript also misspells Marco as "Marko".</p>
+        <h4>How much reasoning it needs</h4>
+        <div class="tw"><table class="tbl">
+          <thead><tr><th>Reasoning</th><th>Window 1</th><th>Output tokens</th><th>Result</th></tr></thead>
+          <tbody>
+            <tr><td>none</td><td class="num">3 s</td><td class="num">27</td><td>Valid but empty JSON. Without the schema it finds facts but gets the field names wrong.</td></tr>
+            <tr><td><b>low</b></td><td class="num">70 s</td><td class="num">1,994</td><td><b>Used.</b> 19 of 22 expected facts, none wrong. Whole meeting: 108 s.</td></tr>
+            <tr><td>high</td><td class="num">226 s</td><td class="num">6,309</td><td>Over the 4,096 cap, so window 1 is skipped.</td></tr>
+          </tbody>
+        </table></div>
+        <details><summary>The full output JSON schema</summary><pre id="x-schema"></pre></details>
+      </section>
+
+      <section id="s-checks">
+        <h2 class="eyebrow">Step 5 · code, not the model</h2>
+        <h3>Checks before anything is written</h3>
+        <p>Each window's reply is applied in a fixed order: proposed properties first, then identity hints, then facts. Identity goes
+          first so that facts about a speaker who has just been identified land on the right profile.</p>
+        <p>Each fact then goes through these checks:</p>
+        <ol>
+          <li><b>It must point to a line in the current window.</b> Otherwise it is dropped, so earlier-context lines are never
+            extracted twice.</li>
+          <li><b>Who is it about?</b> The <code>subject_id</code> if it names a known profile (following merges). Otherwise the
+            <code>subject_name</code> is matched against the people in the room first, then the whole directory, with the same name
+            rules as Step 1. A name nobody has gets a provisional profile, <code>prov_m01_mention_{name}</code>; that is how Paolo
+            appears in the reference run. An ambiguous name drops the fact.</li>
+          <li><b>The kind is corrected by code.</b> If the subject is the speaker, the fact is <code>self_stated</code>; otherwise
+            <code>stated_by_other</code>. Only <code>inferred</code> is kept as the model said. Who spoke is known for certain, so the
+            model's label isn't trusted for this.</li>
+          <li><b>The quote must really be in the line</b> (ignoring accents, punctuation and case). If not, confidence is multiplied
+            by 0.7 and a note is added.</li>
+          <li><b>The property must exist.</b> An unknown key becomes a proposed property, which a person keeps, renames or drops later.</li>
+          <li><b>A self-stated email that gets applied also becomes an identifier</b>, so Tom will be recognised by it in the next meeting.</li>
+        </ol>
+      </section>
+
+      <section id="s-identity">
+        <h2 class="eyebrow">Step 6</h2>
+        <h3>Identity hints and merging profiles</h3>
+        <p>When the model reports "this speaker is called Y":</p>
+        <ul>
+          <li>The speaker must be in this meeting, or the hint is ignored.</li>
+          <li><b>Already a known profile:</b> the name is compared with the profile's. If they are very different (similarity under
+            0.6), it is flagged as a conflict: probably an upstream speaker-recognition error. Nothing changes.</li>
+          <li><b>A provisional profile:</b> the directory is searched for exactly one person called Y. If there is one, the hint's
+            confidence is at least 0.7 and the two profiles don't have different ids of the same type (for example two different
+            account ids), they are <b>merged</b>. The ids move to the directory profile, the facts already recorded on the
+            provisional profile are replayed onto it through the merge rules, and the provisional profile is marked as merged
+            (kept, not deleted, so the log still makes sense).</li>
+          <li><b>No unique match:</b> the provisional profile simply gets the name. That's Tom: "no known person with that name".</li>
+        </ul>
+        <p>Risk: a self-introduction alone is enough to merge an unidentified voice into a known profile. That's fine for a
+          prototype, but anything that reads profiles back to people should rely on upstream ids.</p>
+        <p class="seeit"><a href="#replay" data-goto="w1">See Laura's merge in window 1 →</a></p>
+      </section>
+
+      <section id="s-merge">
+        <h2 class="eyebrow">Step 7</h2>
+        <h3>Merge rules and trust</h3>
+        <p>Each source has a trust level: <b>manual 4 &gt; preloaded = said about yourself 3 &gt; said by someone else 2 &gt;
+          inferred 1</b>. A fact is compared with the current value:</p>
+        <div class="tw"><table class="tbl">
+          <thead><tr><th>Situation</th><th>Result</th><th>In the demo</th></tr></thead>
+          <tbody>
+            <tr><td>Property empty</td><td><span class="pill applied">applied</span> fill it</td><td>Tom's role, team, location</td></tr>
+            <tr><td>Same value</td><td><span class="pill confirmed">confirmed</span> count +1</td><td>Marco restates "Milan HQ renovation"; Giulia's team "Legal"</td></tr>
+            <tr><td>List property, new item</td><td><span class="pill applied">applied</span> add it</td><td>Tom's skills: Python, then Spark</td></tr>
+            <tr><td>Different value, more trusted source</td><td><span class="pill applied">applied</span> overwrite</td><td>Nothing in this meeting</td></tr>
+            <tr><td>Different value, same trust, confidence ≥ 0.7</td><td><span class="pill applied">applied</span> overwrite</td><td>Laura: Finance Analyst → Planning Lead (self-stated 3 = preloaded 3, confidence 0.90)</td></tr>
+            <tr><td>Anything else</td><td><span class="pill pending">pending</span> a person decides</td><td>Laura (u14) calls Marco "sales director": said by someone else (2) can't replace preloaded "Sales Manager" (3)</td></tr>
+            <tr><td>Confidence below 0.5</td><td><span class="pill pending">pending</span></td><td>None</td></tr>
+          </tbody>
+        </table></div>
+        <p>When a value is overwritten, the earlier observations behind it are marked <code>superseded</code> and the old value is
+          kept in the new observation, so nothing is lost. A stricter <b>review mode</b> holds every change to an existing value for
+          a person to approve; filling empty properties, adding list items and confirmations still apply.</p>
+        <p class="seeit"><a href="#replay" data-goto="w2">See Marco's pending role in window 2 →</a></p>
+      </section>
+
+      <section id="s-audit">
+        <h2 class="eyebrow">Step 8</h2>
+        <h3>The audit log</h3>
+        <p>Every fact is stored as an <b>observation</b>, whatever the outcome. That is what makes the profiles explainable ("where
+          did this value come from?"), what a reviewer works from, and what gets replayed when two profiles are merged. Laura's new
+          role, as stored:</p>
+        <pre class="code" id="x-obs"></pre>
+        <div class="tw"><table class="tbl">
+          <thead><tr><th>Status</th><th>Meaning</th></tr></thead>
+          <tbody>
+            <tr><td><span class="pill applied">applied</span></td><td>Changed the profile.</td></tr>
+            <tr><td><span class="pill confirmed">confirmed</span></td><td>Matched the current value; its confirmation count went up.</td></tr>
+            <tr><td><span class="pill pending">pending</span></td><td>Waiting for a person to decide.</td></tr>
+            <tr><td><span class="pill rejected">rejected</span></td><td>Couldn't be used, for example an empty value, or an unknown property when new ones aren't allowed.</td></tr>
+            <tr><td><span class="pill superseded">superseded</span></td><td>Was applied, later replaced by a better source.</td></tr>
+          </tbody>
+        </table></div>
+      </section>
+
+      <section id="s-store">
+        <h2 class="eyebrow">Step 9</h2>
+        <h3>Storage</h3>
+        <p>For now the store is three JSON files (properties, people, observations), written at the end of each window. It sits behind
+          a <code>ProfileStore</code> interface of about ten methods: read the properties, add a property, get a person, list people,
+          find a person by identifier, save a person, save an observation, list a person's observations, change an observation's
+          status, and flush. A Notion store would implement the same methods: properties become database columns, proposed properties
+          become columns not created yet, and writing once per window suits Notion's rate limits.</p>
+      </section>
+
+      <section id="s-bot">
+        <h2 class="eyebrow">Next</h2>
+        <h3>Toward an active participant</h3>
+        <p>Two hooks are already in place for a bot that takes part in the meeting. It can subscribe to events
+          (<code>speaker_resolved</code>, <code>person_created</code>, <code>people_merged</code>, <code>identity</code>,
+          <code>observation</code>, <code>window_processed</code>), and it can ask for a summary of the people in the room to put in its
+          own prompt. At the end of this meeting, that summary reads:</p>
+        <pre class="code" id="x-ctx"></pre>
+      </section>
+
+      <section id="s-server">
+        <h2 class="eyebrow">Deployment</h2>
+        <h3>Where the model runs</h3>
+        <div class="deploy" aria-label="Deployment diagram">
+          <div class="box"><b>This Mac</b><span>the whole pipeline, profiles and audit log</span><span class="mono">localhost:11434</span></div>
+          <div class="tunnel"><span>SSH tunnel</span><span class="muted">a key that can only forward port 11434</span></div>
+          <div class="box llm"><b>LLM server</b><span>Ollama · inkling-2-mini:26b-a5b-iq4_NL</span><span class="mono">26.1B parameters · IQ4_NL · 262k context</span></div>
+        </div>
+        <p>The server only answers prompts. Profiles and all the logic stay on this machine. The Ollama port isn't open on the
+          network, only through the tunnel, and the tunnel's key can't open a shell. Prompts contain transcript lines and people's
+          profiles, so the server should stay private and shouldn't log request bodies.</p>
+        <p>How the client behaves:</p>
+        <ul>
+          <li>Network errors, 5xx and 429 responses are retried after 2 s, 4 s and 8 s.</li>
+          <li>A wrong API key (401/403) fails immediately, so the cause is obvious.</li>
+          <li>An invalid or cut-off reply is asked for once more; after that the window is skipped and logged, and the meeting carries on.</li>
+          <li>A <code>--check</code> command lists the server's models and runs a tiny test extraction.</li>
+        </ul>
+        <p>The model is pluggable. The same pipeline can use any Ollama or OpenAI-compatible server, the Claude API, or saved
+          replies (this demo, and the tests).</p>
+      </section>
+
+      <section id="s-results">
+        <h2 class="eyebrow">Evidence</h2>
+        <h3>Results so far</h3>
+        <ul>
+          <li><b>Pipeline:</b> 32 automated tests pass, covering the merge rules, end-to-end meetings and the LLM client against a fake server.</li>
+          <li><b>Inkling 2 Mini on the demo meeting</b> (15 lines, 3 speakers, 3 preloaded people): it found 19 of the 22 facts in the
+            reference and none that were wrong. It recognised Laura from "I'm Laura", built Tom's profile from 11 facts and
+            held Marco's disputed role for review, all as expected.</li>
+          <li><b>Missed:</b> Tom's "Milan office on Tuesdays" (so no new property was proposed), Giulia reviewing the renovation
+            contracts, and Paolo being General Counsel (so Paolo got no profile).</li>
+          <li><b>Speed:</b> about 70 s for an 8-line window, roughly 9 s of processing per line of transcript. That's about the pace
+            of the conversation, so a live meeting would need extraction to run in the background.</li>
+        </ul>
+        <p class="note">Caveats: one synthetic meeting, in English. The reference was written by hand as the expected answer; it is not
+          an annotated test set, so 19/22 is a first indication, not a measured accuracy.</p>
+        <p class="seeit"><a href="#replay" data-goto="end">See the comparison at the end of the replay →</a></p>
+      </section>
+
+      <section id="s-limits">
+        <h2 class="eyebrow">Limits</h2>
+        <h3>Known limits and open questions</h3>
+        <ul>
+          <li><b>Extraction blocks the pipeline.</b> Fine for replaying a recording; a live feed needs a background worker.</li>
+          <li><b>No notion of time.</b> "Moving to Rome in January" is stored as the location "Rome (from January)" and replaces Milan now.</li>
+          <li><b>Self-statements can overwrite the directory</b>, because they have the same trust as preloaded data. Right if the
+            directory is no more authoritative than what people say about themselves.</li>
+          <li><b>Identity merges from a self-introduction</b> can be spoofed (Step 6).</li>
+          <li><b>No end-of-meeting pass</b> to re-evaluate pending items with the whole meeting in view.</li>
+          <li><b>People who are mentioned but absent</b> are matched by name only, and their profiles aren't given to the model.</li>
+          <li><b>Untested:</b> Italian and mixed-language meetings (the model card says it is weaker outside English), longer meetings, noisier transcripts.</li>
+          <li><b>Privacy:</b> profiling people from what they say needs a legal basis under GDPR, a retention policy and a way to opt
+            out. Today the only safeguard is an instruction to skip sensitive categories.</li>
+          <li><b>Open:</b> who reviews pending items and where; how proposed properties become Notion columns; how to build an
+            annotated test set for real accuracy figures.</li>
+        </ul>
+      </section>
+
+      <section id="s-code">
+        <h2 class="eyebrow">Code</h2>
+        <h3>Where things are</h3>
+        <p>Python 3.13, about 1,500 lines, with pydantic and httpx.</p>
+        <div class="tw"><table class="tbl">
+          <tbody>
+            <tr><td><code>models.py</code></td><td>Person, property, identifier, observation, utterance, the model's reply format</td></tr>
+            <tr><td><code>resolver.py</code></td><td>Step 1: who's speaking</td></tr>
+            <tr><td><code>session.py</code></td><td>Steps 2, 5 and 6: buffer and windows, checks, identity and merging profiles, events</td></tr>
+            <tr><td><code>extractor.py</code></td><td>Steps 3 and 4: prompt, output schema, LLM server client, Claude client, saved replies</td></tr>
+            <tr><td><code>context.py</code></td><td>How profiles and lines are written into the prompt (and for a future bot)</td></tr>
+            <tr><td><code>merge.py</code></td><td>Step 7: merge rules and trust</td></tr>
+            <tr><td><code>store.py</code></td><td>Step 9: the store interface and the JSON store</td></tr>
+            <tr><td><code>names.py</code></td><td>Name matching that ignores accents and punctuation</td></tr>
+            <tr><td><code>config.py</code></td><td>Every threshold: window 8, context 4, confidence 0.5 / 0.7, quote penalty 0.7, name match 0.85</td></tr>
+            <tr><td><code>report.py</code>, <code>run_demo.py</code></td><td>The meeting report and the command-line demo</td></tr>
+          </tbody>
+        </table></div>
+      </section>
+
+      <section id="s-terms">
+        <h2 class="eyebrow">Glossary</h2>
+        <h3>Terms</h3>
+        <dl class="fields">
+          <dt>Utterance / line</dt><dd>One speech-to-text record: line id, speaker id, text, metadata.</dd>
+          <dt>Preloaded profile</dt><dd>A person already in the directory before the meeting.</dd>
+          <dt>Provisional profile</dt><dd>Created during a meeting for an unknown speaker or a person who is only mentioned. Can be merged into a known person later.</dd>
+          <dt>Window</dt><dd>The batch of lines sent to the model in one request.</dd>
+          <dt>Fact</dt><dd>One thing the model extracted: who it's about, property, value, kind, confidence, line, quote.</dd>
+          <dt>Kind</dt><dd>Said about yourself, said by someone else, or inferred.</dd>
+          <dt>Trust</dt><dd>How much a source counts when values disagree: manual 4, preloaded and said about yourself 3, said by someone else 2, inferred 1.</dd>
+          <dt>Observation</dt><dd>A stored fact with its evidence and the decision taken. Together they form the audit log.</dd>
+          <dt>Identity hint</dt><dd>The model's report that a speaker has a given name; it can trigger a merge.</dd>
+          <dt>Proposed property</dt><dd>A new property suggested by the model, kept until a person accepts, renames or drops it.</dd>
+        </dl>
+      </section>
+    </article>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const KIND = { self_stated: "said about themselves", stated_by_other: "said by someone else", inferred: "inferred", preloaded: "preloaded", manual: "manual" };
+  const TIMING = { inkling: { u01: "70 s on the server", u09: "about 38 s (108 s for the whole meeting)" }, fixture: {} };
+  const STAGES = [["line", "Transcript line"], ["who", "Who's speaking"], ["buffer", "Buffer"], ["llm", "LLM extraction"],
+                  ["checks", "Checks"], ["merge", "Merge rules"], ["store", "Profile store"]];
+  const WINDOW = 8;
+
+  let data, runKey = "inkling", pos = 0, timer = null, positions = [];
+
+  function speakerColor(name) {
+    const n = (name || "").toLowerCase();
+    if (n.includes("marco")) return "var(--sp-marco)";
+    if (n.includes("laura")) return "var(--sp-laura)";
+    if (n.includes("tom")) return "var(--sp-tom)";
+    return "var(--sp-other)";
+  }
+
+  function build() {
+    const run = data.runs[runKey];
+    positions = [{ kind: "start", snapshot: run.seed, events: [] }, ...run.steps,
+                 { kind: "end", snapshot: run.steps[run.steps.length - 1].snapshot, events: [] }];
+    $("slider").max = positions.length - 1;
+    $("ticks").style.setProperty("--n", positions.length);
+    $("ticks").innerHTML = positions.map((p, i) => `<span data-i="${i}" class="${p.kind === "window" ? "win" : ""}" title="${esc(label(p))}"></span>`).join("");
+    $("runs").innerHTML = Object.entries(data.runs).map(([k, r]) =>
+      `<button data-run="${k}" aria-pressed="${k === runKey}">${esc(r.label)}</button>`).join("");
+  }
+
+  function label(p) {
+    if (p.kind === "start") return "Before the meeting";
+    if (p.kind === "end") return "Meeting closed";
+    if (p.kind === "window") return `Extraction ${p.first}–${p.last}`;
+    return p.utterance.utterance_id;
+  }
+
+  // ---- state derived up to the current position
+  function stateAt(i) {
+    const speakerMap = {}, obs = [], identity = [];
+    let buffered = 0;
+    for (let j = 1; j <= Math.min(i, positions.length - 1); j++) {
+      const p = positions[j];
+      for (const e of p.events) if (e.type === "speaker_resolved") speakerMap[e.speaker_id] = e.person_id;
+      if (p.kind === "utterance") buffered++;
+      if (p.kind === "window") { obs.push(...p.observations); identity.push(...p.identity); buffered = 0; }
+    }
+    return { speakerMap, obs, identity, buffered };
+  }
+
+  function people(snap) { return Object.fromEntries(snap.people.map((p) => [p.id, p])); }
+  function canon(map, id) { let p = map[id]; while (p && p.merged_into) p = map[p.merged_into]; return p; }
+  function nameOf(snap, id) { const p = canon(people(snap), id); return p ? p.name : id; }
+
+  // ---- render
+  function render() {
+    const p = positions[pos];
+    const st = stateAt(pos);
+    $("slider").value = pos;
+    [...$("ticks").children].forEach((t, i) => t.classList.toggle("on", i === pos));
+    $("stepname").textContent = `Step ${pos} of ${positions.length - 1} · ${label(p)}`;
+    $("prev").disabled = pos === 0; $("next").disabled = pos === positions.length - 1;
+    renderPipe(p, st);
+    renderLines(p, st);
+    renderDetail(p, st);
+    renderPeople(p, st);
+  }
+
+  function renderPipe(p, st) {
+    const on = p.kind === "utterance" ? ["line", "who", "buffer"] : p.kind === "window" ? ["llm", "checks", "merge", "store"] : p.kind === "start" ? ["store"] : [];
+    const fill = p.kind === "window" ? WINDOW : st.buffered;
+    $("pipe").innerHTML = STAGES.map(([k, t], i) => {
+      const extra = k === "buffer" ? ` <span class="buffer" aria-label="${fill} of ${WINDOW} lines">${Array.from({ length: WINDOW }, (_, n) => `<i class="${n < fill ? "full" : ""}"></i>`).join("")}</span>` : "";
+      return `${i ? '<span class="arrow" aria-hidden="true">→</span>' : ""}<span class="stage ${on.includes(k) ? "on" : ""}">${t}${extra}</span>`;
+    }).join("");
+  }
+
+  function highlight(text, quotes) {
+    const spans = [];
+    const low = text.toLowerCase();
+    for (const q of quotes) {
+      if (!q) continue;
+      const at = low.indexOf(q.toLowerCase());
+      if (at >= 0) spans.push([at, at + q.length]);
+    }
+    spans.sort((a, b) => a[0] - b[0]);
+    let out = "", cur = 0;
+    for (const [a, b] of spans) {
+      if (b <= cur) continue;
+      const s = Math.max(a, cur);
+      out += esc(text.slice(cur, s)) + "<mark>" + esc(text.slice(s, b)) + "</mark>";
+      cur = b;
+    }
+    return out + esc(text.slice(cur));
+  }
+
+  function renderLines(p, st) {
+    const snap = p.snapshot;
+    const t0 = Date.parse(data.transcript[0].ts);
+    const doneUpTo = (() => { let n = 0; for (let j = 1; j <= pos; j++) if (positions[j].kind === "utterance") n++; return n; })();
+    const nowId = p.kind === "utterance" ? p.utterance.utterance_id : null;
+    const win = p.kind === "window" ? new Set(data.transcript.slice(data.transcript.findIndex((u) => u.utterance_id === p.first),
+                  data.transcript.findIndex((u) => u.utterance_id === p.last) + 1).map((u) => u.utterance_id)) : new Set();
+    const quotes = {};
+    if (p.kind === "window") for (const o of p.observations) (quotes[o.utterance_id] ||= []).push(o.quote);
+    if (p.kind === "window") for (const h of p.result.identity_hints) (quotes[h.utterance_id] ||= []).push(h.quote);
+    const windows = positions.filter((x) => x.kind === "window");
+    let html = "";
+    data.transcript.forEach((u, idx) => {
+      const seen = idx < doneUpTo;
+      const pid = st.speakerMap[u.speaker_id];
+      const who = seen && pid ? nameOf(snap, pid) : u.speaker_id;
+      const secs = Math.round((Date.parse(u.ts) - t0) / 1000);
+      const t = `${String(Math.floor(secs / 60)).padStart(2, "0")}:${String(secs % 60).padStart(2, "0")}`;
+      const cls = ["line", seen ? "" : "future", u.utterance_id === nowId ? "now" : "", win.has(u.utterance_id) ? "inwin" : ""].join(" ");
+      const body = win.has(u.utterance_id) ? highlight(u.text, quotes[u.utterance_id] || []) : esc(u.text);
+      html += `<div class="${cls}" data-uid="${u.utterance_id}" role="button" tabindex="0">
+        <span class="uid">${u.utterance_id}</span>
+        <span class="who"><span style="color:${seen ? speakerColor(who) : "var(--muted)"}">${esc(who)}</span><span class="t">${t} · ${esc(u.speaker_id)}</span></span>
+        <span class="txt">${body}</span></div>`;
+      const w = windows.find((x) => x.last === u.utterance_id);
+      if (w) {
+        const done = positions.indexOf(w) <= pos;
+        html += `<div class="winbar ${done ? "" : "pending"}">${done ? "▲ sent to the model" : "▲ extraction runs here"}: ${w.first}–${w.last}</div>`;
+      }
+    });
+    $("lines").innerHTML = html;
+  }
+
+  function factCard(o, snap, extra = "") {
+    const subj = nameOf(snap, o.subject_id);
+    const speaker = nameOf(snap, o.speaker_id);
+    const val = Array.isArray(o.value) ? o.value.join(", ") : o.value;
+    return `<div class="fact ${o.status}">
+      <div class="row1"><span class="pill ${o.status}">${o.status}</span><span class="subj" style="color:${speakerColor(subj)}">${esc(subj)}</span>
+        <span class="key">${esc(o.property_key)}</span><span class="val">${esc(val)}</span>${extra}</div>
+      <div class="quote">“${esc(o.quote)}” <span class="mono">${o.utterance_id}</span> · ${esc(KIND[o.kind] || o.kind)}${o.kind === "stated_by_other" ? ` (by ${esc(speaker)})` : ""} · confidence ${o.confidence.toFixed(2)}</div>
+      ${o.note ? `<div class="note">${esc(o.note)}</div>` : ""}</div>`;
+  }
+
+  function renderDetail(p, st) {
+    const el = $("detail");
+    const run = data.runs[runKey];
+    if (p.kind === "start") {
+      const ps = p.snapshot.people;
+      el.innerHTML = `<h3>Before the meeting</h3>
+        <p class="sub">The directory already holds ${ps.length} people, loaded from the seed (in production this would be Notion or another database).
+          The property list is data too: ${p.snapshot.schema.length} properties, and the model may propose more.</p>
+        <div class="callout info"><b>What happens next</b><span>Each transcript line arrives with a speaker id and whatever metadata the
+          speech-to-text system attached. Every ${WINDOW} lines, the buffered lines go to the model in one request.</span></div>
+        <div class="section"><h2>Properties</h2><div class="kv">${p.snapshot.schema.map((s) =>
+          `<dt class="mono">${esc(s.key)}</dt><dd style="font-family:var(--f-body);font-size:.86rem">${esc(s.description || "")}${s.cardinality === "many" ? " <span class='muted'>(list)</span>" : ""}</dd>`).join("")}</div></div>`;
+      return;
+    }
+    if (p.kind === "utterance") {
+      const u = p.utterance;
+      const resolved = p.events.find((e) => e.type === "speaker_resolved");
+      const pid = st.speakerMap[u.speaker_id];
+      const name = nameOf(p.snapshot, pid);
+      const meta = Object.entries(u.metadata || {});
+      let call;
+      if (resolved && resolved.how.startsWith("identifier")) {
+        call = `<div class="callout good"><b>Recognised: ${esc(resolved.name)}</b><span>Matched by ${esc(resolved.how.replace("identifier ", ""))}, an id already stored on the profile.</span></div>`;
+      } else if (resolved) {
+        const ids = meta.filter(([k]) => ["account_id", "user_id", "email", "voice_id", "phone"].includes(k)).map(([k, v]) => `${k}=${v}`);
+        const nm = (u.metadata || {}).name;
+        call = `<div class="callout warn"><b>Unknown speaker → new provisional profile</b><span>${ids.length ? `${esc(ids.join(", "))} is not on any profile` : "No identifier in the metadata"}${nm ? `, and the name “${esc(nm)}” matches nobody in the directory` : ", and there is no name to try"}.
+          A provisional profile <span class="mono">${esc(resolved.person_id)}</span> is created so facts have somewhere to go. It can be merged into a known person later.</span></div>`;
+      } else {
+        call = `<div class="callout"><b>Known speaker: ${esc(name)}</b><span><span class="mono">${esc(u.speaker_id)}</span> was resolved earlier in this meeting, so no lookup is needed.</span></div>`;
+      }
+      const next = WINDOW - st.buffered;
+      el.innerHTML = `<h3>Line ${u.utterance_id}</h3>
+        <p>${esc(u.text)}</p>
+        <dl class="kv"><dt>speaker_id</dt><dd>${esc(u.speaker_id)}</dd>${meta.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
+        ${call}
+        <p class="sub">Buffered: ${st.buffered} of ${WINDOW} lines. ${next > 0 ? `Extraction runs after ${next} more line${next === 1 ? "" : "s"}${u.utterance_id === data.transcript[data.transcript.length - 1].utterance_id ? ", or when the meeting closes" : ""}.` : "The buffer is full: extraction runs now."}</p>`;
+      return;
+    }
+    if (p.kind === "window") {
+      const r = p.result;
+      const merges = p.events.filter((e) => e.type === "people_merged");
+      const created = p.events.filter((e) => e.type === "person_created");
+      const n = p.result.facts.length;
+      const counts = p.observations.reduce((a, o) => (a[o.status] = (a[o.status] || 0) + 1, a), {});
+      const time = TIMING[runKey][p.first];
+      el.innerHTML = `<h3>Extraction: lines ${p.first}–${p.last}</h3>
+        <p class="sub">The model received the property list, the current profiles of the people in the room, ${p.context.length ? `lines ${p.context[0]}–${p.context[p.context.length - 1]} as earlier context, ` : ""}and the ${p.first}–${p.last} lines.
+          It had to answer in a fixed JSON format: facts (each with its subject, a quote and a confidence), identity hints and proposed new properties.
+          ${time ? `This reply took ${esc(time)}.` : runKey === "fixture" ? "This reply was written by hand, so it took no time." : ""}</p>
+        <div class="stats">
+          <div class="stat"><b>${n}</b><span>facts returned</span></div>
+          <div class="stat"><b>${counts.applied || 0}</b><span>applied</span></div>
+          <div class="stat"><b>${counts.confirmed || 0}</b><span>confirmed</span></div>
+          <div class="stat"><b>${counts.pending || 0}</b><span>held for review</span></div>
+        </div>
+        ${p.identity.length || merges.length ? `<div class="section"><h2>Identity</h2>${p.identity.map((e) => {
+          const hint = r.identity_hints.find((h) => h.utterance_id === e.utterance_id && h.person_id === e.person_id);
+          return e.outcome === "merged"
+            ? `<div class="callout good"><b>“${esc(hint ? hint.quote : e.name)}” (${e.utterance_id}) → this voice is ${esc(nameOf(p.snapshot, e.detail.split(" -> ")[1]))}</b>
+               <span>The provisional profile <span class="mono">${esc(e.detail.split(" -> ")[0])}</span> is merged into the directory profile: its ids move across and its facts are replayed there.
+               From now on the transcript shows this speaker by name.</span></div>`
+            : `<div class="callout"><b>“${esc(hint ? hint.quote : e.name)}” (${e.utterance_id}): ${esc(e.name)}</b><span>${esc(e.detail)}, so the provisional profile stays as it is.</span></div>`;
+        }).join("")}</div>` : ""}
+        ${created.length ? `<div class="section"><h2>New people mentioned</h2>${created.map((e) => `<div class="callout warn"><b>${esc(e.name)}</b><span>Mentioned but not in the room and not in the directory: a provisional profile <span class="mono">${esc(e.person_id)}</span> is created.</span></div>`).join("")}</div>` : ""}
+        ${r.proposed_properties.length ? `<div class="section"><h2>Proposed new property</h2>${r.proposed_properties.map((pp) => `<div class="callout info"><b class="mono">${esc(pp.key)}</b><span>${esc(pp.description)} The value is stored now; a person decides later whether the property stays.</span></div>`).join("")}</div>` : ""}
+        <div class="section"><h2>Decision on each fact</h2><div class="facts">${p.observations.map((o) => factCard(o, p.snapshot)).join("") || '<p class="empty">No facts in this window.</p>'}</div></div>
+        ${p.dropped.length ? `<div class="section"><h2>Dropped</h2>${p.dropped.map((d) => `<div class="callout warn">${esc(d.reason)}: ${esc(d.property_key)} = ${esc(d.value)}</div>`).join("")}</div>` : ""}
+        <details><summary>Prompt sent to the model (${p.prompt.length.toLocaleString()} characters, plus the fixed instructions)</summary><pre>${esc(p.prompt)}</pre></details>
+        <details><summary>Model reply (JSON)</summary><pre>${esc(JSON.stringify(r, null, 2))}</pre></details>`;
+      return;
+    }
+    // end
+    const all = st.obs;
+    const counts = all.reduce((a, o) => (a[o.status] = (a[o.status] || 0) + 1, a), {});
+    const created = run.steps.flatMap((s) => s.events.filter((e) => e.type === "person_created"));
+    const merges = run.steps.flatMap((s) => s.events.filter((e) => e.type === "people_merged"));
+    let cmp = "";
+    if (runKey !== "fixture") {
+      const ref = data.runs.fixture;
+      const refObs = ref.steps.filter((s) => s.kind === "window").flatMap((s) => s.observations);
+      const refSnap = ref.steps[ref.steps.length - 1].snapshot;
+      const norm = (v) => String(Array.isArray(v) ? v.join(" ") : v).toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter(Boolean);
+      const similar = (a, b) => { const A = new Set(norm(a)), B = new Set(norm(b)); const inter = [...A].filter((x) => B.has(x)).length; return inter / Math.max(1, Math.min(A.size, B.size)) >= 0.6; };
+      const mine = all.map((o) => ({ o, who: nameOf(p.snapshot, o.subject_id) }));
+      const theirs = refObs.map((o) => ({ o, who: nameOf(refSnap, o.subject_id) }));
+      const used = new Set();
+      const missed = theirs.filter((t) => {
+        const m = mine.findIndex((x, i) => !used.has(i) && x.who === t.who && x.o.property_key === t.o.property_key && similar(x.o.value, t.o.value));
+        if (m >= 0) { used.add(m); return false; } return true;
+      });
+      const extra = mine.filter((_, i) => !used.has(i));
+      cmp = `<div class="section"><h2>Compared with the hand-written reference</h2>
+        <p>Found <b>${theirs.length - missed.length} of ${theirs.length}</b> expected facts${extra.length ? `, plus ${extra.length} not in the reference` : ", and nothing that isn't in the reference"}.</p>
+        <div class="facts">${missed.map((t) => factCard({ ...t.o, status: "missed" }, refSnap)).join("")}</div>
+        ${extra.length ? `<div class="facts">${extra.map((x) => factCard(x.o, p.snapshot, '<span class="pill new">extra</span>')).join("")}</div>` : ""}</div>`;
+    }
+    el.innerHTML = `<h3>Meeting closed</h3>
+      <p class="sub">${esc(run.label)}: ${all.length} facts stored as observations, each with its quote, line, speaker and decision. That log is what a reviewer works from.</p>
+      <div class="stats">
+        <div class="stat"><b>${counts.applied || 0}</b><span>applied</span></div>
+        <div class="stat"><b>${counts.confirmed || 0}</b><span>confirmed</span></div>
+        <div class="stat"><b>${counts.pending || 0}</b><span>held for review</span></div>
+        <div class="stat"><b>${created.length - merges.length}</b><span>new profiles kept</span></div>
+        <div class="stat"><b>${merges.length}</b><span>voices matched to a known person</span></div>
+      </div>
+      ${all.filter((o) => o.status === "pending").map((o) => `<div class="callout warn"><b>Needs a person to decide</b><span>${esc(nameOf(p.snapshot, o.subject_id))}: ${esc(o.property_key)} = “${esc(o.value)}”. ${esc(o.note)}.</span></div>`).join("")}
+      ${cmp}
+      <details><summary>What a future meeting bot would be told about the people in the room</summary><pre>${esc(run.context)}</pre></details>`;
+  }
+
+  function renderPeople(p, st) {
+    const snap = p.snapshot;
+    const prevSnap = pos > 0 ? positions[pos - 1].snapshot : snap;
+    const prev = people(prevSnap);
+    const pendingBy = {};
+    for (const o of st.obs) if (o.status === "pending") (pendingBy[o.subject_id] ||= []).push(o);
+    const live = snap.people.filter((x) => !x.merged_into);
+    const gone = snap.people.filter((x) => x.merged_into);
+    const fmt = (v) => Array.isArray(v) ? v.map(esc).join(", ") : esc(v);
+    $("people").innerHTML = live.map((person) => {
+      const before = prev[person.id];
+      const fresh = !before && p.kind !== "start";
+      const rows = Object.entries(person.properties).map(([k, v]) => {
+        const old = before && before.properties[k];
+        const changed = p.kind !== "start" && (!old || JSON.stringify(old.value) !== JSON.stringify(v.value) || old.confirmations !== v.confirmations);
+        const was = changed && old && JSON.stringify(old.value) !== JSON.stringify(v.value) && !Array.isArray(v.value) ? `<span class="was">${fmt(old.value)}</span>` : "";
+        return `<span class="k">${esc(k)}</span><span class="v"><span class="${changed ? "chg" : ""}">${fmt(v.value)}</span>${was}
+          <span class="src">${esc(KIND[v.source] || v.source)}${v.source !== "preloaded" ? ` · ${v.confidence.toFixed(2)}` : ""}${v.confirmations > 1 ? ` · confirmed ×${v.confirmations}` : ""}</span></span>`;
+      }).join("");
+      const ids = person.identifiers.map((i) => `${i.type}=${i.value}`).join(" · ");
+      const pend = (pendingBy[person.id] || []).map((o) => `<div class="pendrow">Waiting for review: ${esc(o.property_key)} → “${esc(o.value)}” (${esc(KIND[o.kind])})</div>`).join("");
+      return `<article class="card ${fresh ? "fresh" : ""}">
+        <div class="head"><span class="dot" style="background:${speakerColor(person.name)}"></span><h3>${esc(person.name)}</h3>
+          <span class="pill ${person.status === "provisional" ? "pending" : "confirmed"}">${esc(person.status)}</span>${fresh ? '<span class="pill new">new</span>' : ""}</div>
+        <div class="ids">${esc(person.id)}${ids ? " · " + esc(ids) : ""}</div>
+        ${rows ? `<div class="props">${rows}</div>` : '<p class="empty">Nothing known yet.</p>'}
+        ${pend}</article>`;
+    }).join("") + gone.map((g) => `<div class="tomb"><span class="mono">${esc(g.id)}</span> (${esc(g.name)}) merged into ${esc(nameOf(snap, g.merged_into))}</div>`).join("");
+  }
+
+  // ---- views
+  function showView(v) {
+    const how = v === "how-it-works";
+    $("view-replay").hidden = how; $("view-how").hidden = !how; $("runs").hidden = how;
+    $("tab-replay").setAttribute("aria-selected", String(!how)); $("tab-how").setAttribute("aria-selected", String(how));
+    if (how) stop();
+  }
+  const route = () => showView(location.hash === "#how-it-works" ? "how-it-works" : "replay");
+  window.addEventListener("hashchange", route);
+  document.querySelector(".tabs").onclick = (e) => {
+    const v = e.target.dataset.view; if (!v) return;
+    if (location.hash !== "#" + v) location.hash = v; else route();
+    window.scrollTo(0, 0);
+  };
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest("a[data-goto]"); if (!a || !data) return;
+    e.preventDefault();
+    const t = a.dataset.goto;
+    const wins = positions.filter((x) => x.kind === "window");
+    const i = t === "start" ? 0 : t === "end" ? positions.length - 1
+      : t[0] === "w" ? positions.indexOf(wins[+t.slice(1) - 1])
+      : positions.findIndex((x) => x.kind === "utterance" && x.utterance.utterance_id === t);
+    location.hash = "replay"; showView("replay"); stop(); go(i); window.scrollTo(0, 0);
+  });
+
+  function fillExplainer() {
+    const ex = data.explain, ink = data.runs.inkling;
+    const w1 = ink.steps.find((x) => x.kind === "window");
+    const json = (v) => JSON.stringify(v, null, 2);
+    const put = (id, text) => { $(id).textContent = text; };
+    put("x-utt", json(data.transcript[1]));
+    put("x-seed", json(ex.seed_people.find((p) => p.id === "p_laura")));
+    put("x-sys", ex.system_prompt);
+    put("x-user", w1.prompt);
+    put("x-req", json({ model: "inkling-2-mini:26b-a5b-iq4_NL",
+      messages: [{ role: "system", content: "(the system message below)" }, { role: "user", content: "(the user message below)" }],
+      stream: false, format: "(the output JSON schema, Step 4)", options: { temperature: 0, num_predict: 4096 }, think: "low" }));
+    put("x-reply", json(w1.result));
+    put("x-schema", json(ex.schema));
+    const obs = w1.observations.find((o) => o.subject_id === "p_laura" && o.property_key === "role") || w1.observations[0];
+    put("x-obs", json(obs));
+    put("x-ctx", ink.context);
+    const secs = [...document.querySelectorAll(".prose section")];
+    $("toc").innerHTML = secs.map((sec) => `<li><button data-sec="${sec.id}">${esc(sec.querySelector("h3").textContent)}</button></li>`).join("");
+    $("toc").onclick = (e) => { const id = e.target.dataset.sec; if (id) $(id).scrollIntoView({ block: "start" }); };
+    if ("IntersectionObserver" in window) {
+      const io = new IntersectionObserver((entries) => {
+        for (const en of entries) if (en.isIntersecting)
+          [...$("toc").querySelectorAll("button")].forEach((b) => b.classList.toggle("on", b.dataset.sec === en.target.id));
+      }, { rootMargin: "0px 0px -70% 0px" });
+      secs.forEach((sec) => io.observe(sec));
+    }
+  }
+
+  // ---- controls
+  function go(i) { pos = Math.max(0, Math.min(positions.length - 1, i)); render(); }
+  function stop() { clearInterval(timer); timer = null; $("play").textContent = "Play"; }
+  function play() {
+    if (timer) return stop();
+    if (pos === positions.length - 1) go(0);
+    $("play").textContent = "Pause";
+    timer = setInterval(() => { if (pos >= positions.length - 1) stop(); else go(pos + 1); }, 1800);
+  }
+  $("prev").onclick = () => { stop(); go(pos - 1); };
+  $("next").onclick = () => { stop(); go(pos + 1); };
+  $("play").onclick = play;
+  $("slider").oninput = (e) => { stop(); go(+e.target.value); };
+  $("ticks").onclick = (e) => { const i = e.target.dataset.i; if (i != null) { stop(); go(+i); } };
+  $("runs").onclick = (e) => { const k = e.target.dataset.run; if (k && k !== runKey) { runKey = k; build(); render(); } };
+  const jump = (e) => {
+    const line = e.target.closest(".line"); if (!line) return;
+    const i = positions.findIndex((x) => x.kind === "utterance" && x.utterance.utterance_id === line.dataset.uid);
+    if (i >= 0) { stop(); go(i); }
+  };
+  $("lines").onclick = jump;
+  $("lines").onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); jump(e); } };
+  document.addEventListener("keydown", (e) => {
+    if ($("view-replay").hidden || e.target.closest("input, details summary, [role=button], [role=tab]")) return;
+    if (e.key === "ArrowRight") { stop(); go(pos + 1); }
+    if (e.key === "ArrowLeft") { stop(); go(pos - 1); }
+  });
+
+  fetch("trace.json").then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); }).then((d) => {
+    data = d; build(); fillExplainer(); route();
+    // open on the first extraction, the most telling step
+    go(positions.findIndex((x) => x.kind === "window"));
+  }).catch((err) => {
+    $("detail").innerHTML = `<p>The recorded run (trace.json) didn't load: ${esc(err.message)}. Reload the page to try again.</p>`;
+  });
+})();
+</script>
+</body>
+</html>
